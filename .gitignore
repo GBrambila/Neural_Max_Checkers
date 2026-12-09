@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Ambientes virtuais
+.venv/
+venv/
+
+# IDE (Eclipse/PyDev e VS Code)
+.settings/
+.project
+.pydevproject
+.vscode/
+
+# Checkpoints / pesos gerados pelo treino
+training_1/
+training_2/
+*.hdf5
+*.h5
+*.ckpt
+*.ckpt.*
+*.tempstate*
+
+# Cache .npy gerado por DataBase.load (o .txt original continua versionado)
+data/*.npy
+
+# Arquivos gerados por DataBase.get_board na raiz do projeto
+/data_input_*.txt
+/data_output_*.txt
+/data_input_*.npy
+/data_output_*.npy
+/data_input_*.txt.npy
+/data_output_*.txt.npy
+
+# Saidas de execucao
+*.log
+*.prof

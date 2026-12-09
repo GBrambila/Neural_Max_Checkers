@@ -1,79 +1,124 @@
-import DataBase as db
-import NN 
+"""Treino das duas redes neurais usadas pela estrategia 'neural_max'.
+
+    python Controlador.py
+
+Le os arquivos data_input_i.txt / data_output_i.txt (gerados por
+DataBase.get_board) e grava os pesos em training_<i>/cp.mdl_wts.hdf5.
+
+Mudancas em relacao ao script original:
+  * caminho dos dados resolvido por DataBase.resolve_data_path (funciona com os
+    arquivos em data/ ou na raiz);
+  * amostras com rotulo vazio (vetor de zeros) sao descartadas -- o gerador
+    antigo produzia metade dos arquivos assim;
+  * arrays pre-alocados em vez de np.r_ dentro do laco (sem recopiar tudo a
+    cada arquivo);
+  * avaliacao no conjunto de teste inteiro (antes era 1 lote por 'steps=1').
+"""
+
+import os
+
 import numpy as np
-import tensorflow as tf
 
-load=True
-train= True
-mostrar_resultados=True
-divisao=20
-numEpochs=5
+import DataBase as db
+import NN
 
-model=NN.create_model()
-model2=NN.create_model()
-loss=np.zeros(50)
-acc=np.zeros(50)
+# ------------------------------- configuracao -------------------------------
+LOAD_WEIGHTS = True     # continua o treino a partir de cp.mdl_wts.hdf5, se existir
+TRAIN = True            # False = apenas carrega os pesos e avalia
+SHOW_RESULTS = True     # avalia o conjunto de teste ao final
+EPOCHS = 5
+BATCH_SIZE = 32
+TRAIN_PER_FILE = 3940   # partidas por arquivo usadas no treino
+TEST_PER_FILE = 1689    # partidas por arquivo usadas no teste (3940 + 1689 = 5629)
 
-def resultados():
-    if mostrar_resultados:
-        for i in range(min,max):
-            if redesNB==0:
-                (loss[i],acc[i])=model.evaluate(test_board[i*1689:(i+1)*1689], test_move[i*1689:(i+1)*1689],steps=1)
-            else:
-                (loss[i],acc[i])=model2.evaluate(test_board[(i-min)*1689:(i-min+1)*1689], test_move[(i-min)*1689:(i-min+1)*1689])
-        
-            
-#db.get_board(40,5629)
+# Cada rede le um bloco de arquivos: rede 0 -> data_input_0..38, rede 1 -> 40..78
+NETWORKS = {
+    0: range(0, 20),
+    1: range(20, 40),
+}
+REDES = (0,)            # a rede 1 depende de regenerar o dataset (arquivos 40..78)
 
-model1_path="./training_1/cp.mdl_wts.hdf5"
-model2_path="./training_2/cp.mdl_wts.hdf5"
-if load:
-    try:
-        model.load_weights(model1_path)
-    except:
-        a=0
-    try:
-        model2.load_weights(model2_path)
-    except:
-        a=0
 
-for redesNB in range (0,1):
-    train_board=np.empty((0,8,4))
-    train_move=np.empty((0,128))
-    test_board=np.empty((0,8,4))
-    test_move=np.empty((0,128))
-    if redesNB==0:
-        checkpoint_path=model1_path
-        min=0
-        max=divisao
-    else:
-        min=divisao
-        max=40
-        checkpoint_path=model2_path
+def load_dataset(files, train_per_file=TRAIN_PER_FILE, test_per_file=TEST_PER_FILE):
+    """Empilha os arquivos pedidos e separa em treino/teste.
 
-    for i in range(min,max):
-        data=db.getBoardLoad("_"+str(i*2)+".txt")
-        train_board=np.r_['0,3',train_board,data[0][:3940]]
-        train_move=np.r_['0,2',train_move,data[1][:3940]]
-        test_board=np.r_['0,3',test_board,data[0][3940:5629]]
-        test_move=np.r_['0,2',test_move,data[1][3940:5629]]
-    
-    train_board=tf.one_hot(train_board, 4)
-    test_board=tf.one_hot(test_board,4)
-    '''print(np.shape(train_board))
-    with tf.Session() as sess:
-        print (sess.run(train_board))'''
-    
-    if max-min!=0:
-        if train:
-            if redesNB==0:
-                NN.train_model(numEpochs,train_board,train_move,test_board,test_move,NN.init_callback(redesNB),model)
-            else:
-                NN.train_model(numEpochs,train_board,train_move,test_board,test_move,NN.init_callback(redesNB),model2)
-        resultados()
+    A divisao e feita por partida (linhas 0..3940 = treino, 3941..5629 = teste),
+    entao nenhuma partida aparece nos dois conjuntos.
+    """
+    train_boards, train_moves = [], []
+    test_boards, test_moves = [], []
+    dropped = 0
 
-for i in range(50):
-            print(i,'. loss:',loss[i],'- acc:',acc[i])
-    #if load:
-    #if train:
-        #'''
+    for index in files:
+        board, move = db.getBoardLoad("_" + str(index * 2) + ".txt")
+        limit = min(len(board), train_per_file + test_per_file)
+
+        partitions = (
+            (train_boards, train_moves, 0, min(train_per_file, limit)),
+            (test_boards, test_moves, train_per_file, limit),
+        )
+        for boards, moves, start, stop in partitions:
+            if stop <= start:
+                continue
+            chunk_board = board[start:stop]
+            chunk_move = move[start:stop]
+            valid = chunk_move.sum(axis=1) > 0      # descarta rotulos vazios
+            dropped += int(len(valid) - valid.sum())
+            boards.append(chunk_board[valid])
+            moves.append(chunk_move[valid])
+
+    def stack(arrays, columns):
+        if not arrays:
+            return np.empty((0, columns))
+        return np.concatenate(arrays)
+
+    return (stack(train_boards, 32), stack(train_moves, 128),
+            stack(test_boards, 32), stack(test_moves, 128), dropped)
+
+
+def train_network(network, train_board, train_move, test_board, test_move):
+    """Treina (ou apenas avalia) a rede 'network' e devolve (loss, acuracia)."""
+    model = NN.create_model()
+    weights = NN.MODEL_PATHS[network]
+
+    if LOAD_WEIGHTS and os.path.exists(weights):
+        model.load_weights(weights)
+        print("pesos iniciais carregados de %s" % weights)
+
+    if TRAIN:
+        NN.train_model(EPOCHS, train_board, train_move, test_board, test_move,
+                       NN.init_callback(network), model, batch_size=BATCH_SIZE)
+
+    if not SHOW_RESULTS:
+        return None, None
+
+    loss, accuracy = model.evaluate(test_board, test_move, verbose=0)
+    print("rede %d: loss %.4f | acuracia %.4f" % (network, loss, accuracy))
+    return loss, accuracy
+
+
+def main():
+    NN.require_tf()
+
+    results = {}
+    for network in REDES:
+        files = NETWORKS[network]
+        print("=== rede %d (%d arquivos) ===" % (network, len(files)))
+        train_board, train_move, test_board, test_move, dropped = load_dataset(files)
+        print("treino: %d amostras | teste: %d amostras | descartadas: %d"
+              % (len(train_board), len(test_board), dropped))
+        if len(train_board) == 0 or len(test_board) == 0:
+            print("dados insuficientes: gere o dataset com DataBase.get_board()")
+            continue
+        results[network] = train_network(network, train_board, train_move,
+                                         test_board, test_move)
+
+    if results:
+        print("--- resumo ---")
+    for network in sorted(results):
+        loss, accuracy = results[network]
+        print("rede %d: loss %s | acuracia %s" % (network, loss, accuracy))
+
+
+if __name__ == '__main__':
+    main()

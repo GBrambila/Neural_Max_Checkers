@@ -1,0 +1,12 @@
+# Stack do projeto. O TensorFlow 2.10 exige Python <= 3.10.
+#
+#   py -3.10 -m venv .venv
+#   .venv\Scripts\python -m pip install -r requirements.txt
+#
+# tensorflow é opcional para JOGAR (as estrategias classicas minimax / negamax /
+# negascout / alpha-beta nao dependem dele). Ele e obrigatorio apenas para a
+# estrategia 'neural_max' e para rodar o treino (Controlador.py).
+tensorflow==2.10.1
+numpy==1.23.5
+h5py==3.7.0
+pygame==2.6.1
